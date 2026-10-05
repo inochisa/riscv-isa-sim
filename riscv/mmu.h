@@ -490,11 +490,41 @@ private:
       return pte_load<uint64_t>(pte_paddr, addr, virt, trap_type);
   }
 
-  void pte_store(reg_t pte_paddr, reg_t new_pte, reg_t addr, bool virt, access_type trap_type, size_t ptesize) {
+  bool pte_compare_exchange(reg_t pte_paddr, reg_t expected_pte,
+                            reg_t new_pte, reg_t addr, bool virt,
+                            access_type trap_type, size_t ptesize) {
     if (ptesize == 4)
-      return pte_store<uint32_t>(pte_paddr, new_pte, addr, virt, trap_type);
+      return pte_compare_exchange<uint32_t>(pte_paddr, expected_pte,
+                                             new_pte, addr, virt, trap_type);
     else
-      return pte_store<uint64_t>(pte_paddr, new_pte, addr, virt, trap_type);
+      return pte_compare_exchange<uint64_t>(pte_paddr, expected_pte,
+                                             new_pte, addr, virt, trap_type);
+  }
+
+  bool pte_update_probe(reg_t pte_paddr, reg_t expected_pte,
+                        reg_t new_pte, reg_t& observed_pte,
+                        size_t ptesize) {
+    if (ptesize == 4)
+      return pte_update_probe<uint32_t>(pte_paddr, expected_pte,
+                                         new_pte, observed_pte);
+    else
+      return pte_update_probe<uint64_t>(pte_paddr, expected_pte,
+                                         new_pte, observed_pte);
+  }
+
+  template<typename T> inline bool pte_update_probe(
+      reg_t pte_paddr, reg_t expected_pte, reg_t new_pte,
+      reg_t& observed_pte)
+  {
+    target_endian<T> expected = to_target((T)expected_pte);
+    target_endian<T> desired = to_target((T)new_pte);
+    target_endian<T> observed;
+    if (!sim->mmio_mmu_pte_update_probe(
+          pte_paddr, sizeof(T), (uint8_t*)&expected,
+          (uint8_t*)&desired, (uint8_t*)&observed))
+      return false;
+    observed_pte = from_target(observed);
+    return true;
   }
 
   template<typename T> inline reg_t pte_load(reg_t pte_paddr, reg_t addr, bool virt, access_type trap_type)
@@ -515,9 +545,24 @@ private:
     return from_target(target_pte);
   }
 
-  template<typename T> inline void pte_store(reg_t pte_paddr, reg_t new_pte, reg_t addr, bool virt, access_type trap_type)
+  template<typename T> inline bool pte_compare_exchange(
+      reg_t pte_paddr, reg_t expected_pte, reg_t new_pte,
+      reg_t addr, bool virt, access_type trap_type)
   {
+    target_endian<T> expected = to_target((T)expected_pte);
+    target_endian<T> desired = to_target((T)new_pte);
+    bool updated;
+    bool error;
+    if (sim->mmio_mmu_compare_exchange(
+          pte_paddr, sizeof(T), (uint8_t*)&expected,
+          (uint8_t*)&desired, &updated, &error)) {
+      if (error)
+        throw_access_exception(virt, addr, trap_type);
+      return updated;
+    }
+
     implicit_store<T>(pte_paddr, (T)new_pte, addr, virt, trap_type);
+    return true;
   }
 
   std::tuple<insn_bits_t, size_t> ALWAYS_INLINE fetch_insn(reg_t addr)

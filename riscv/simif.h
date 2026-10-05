@@ -26,6 +26,13 @@ public:
     return mmio_store(paddr, len, bytes);
   }
   virtual void mmio_mmu_store_fault(reg_t, size_t, const uint8_t*) {}
+  // Optional hooks for integrations that observe the implementation's
+  // conditional PTE A/D update.  Returning false preserves Spike's normal
+  // implicit-store path.
+  virtual bool mmio_mmu_pte_update_probe(reg_t, size_t,
+      const uint8_t*, const uint8_t*, uint8_t*) { return false; }
+  virtual bool mmio_mmu_compare_exchange(reg_t, size_t,
+      const uint8_t*, const uint8_t*, bool*, bool*) { return false; }
   virtual bool is_debug_module_access(reg_t, size_t) { return false; }
   // Callback for processors to let the simulation know they were reset.
   virtual void proc_reset(unsigned id) = 0;

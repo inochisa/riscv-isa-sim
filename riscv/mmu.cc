@@ -580,6 +580,20 @@ reg_t mmu_t::pmp_homogeneous(reg_t addr, reg_t len)
   return true;
 }
 
+// A traced CAS can precede the winning hart's reference store. Always reload
+// the PTE, but forward the observation once if the same word is still stale.
+struct pte_retry_t {
+  reg_t paddr, loaded, observed;
+};
+
+static reg_t resolve_pte(std::optional<pte_retry_t>& retry, reg_t paddr, reg_t loaded)
+{
+  const reg_t pte = retry && retry->paddr == paddr && retry->loaded == loaded
+                    ? retry->observed : loaded;
+  retry.reset();
+  return pte;
+}
+
 std::tuple<reg_t, reg_t> mmu_t::s2xlate(mem_access_info_t access_info, reg_t gpa, access_type type, access_type trap_type, bool is_for_vs_pt_addr)
 {
   const reg_t gva = access_info.transformed_vaddr;
@@ -614,7 +628,10 @@ std::tuple<reg_t, reg_t> mmu_t::s2xlate(mem_access_info_t access_info, reg_t gpa
 
       // check that physical address of PTE is legal
       auto pte_paddr = base + idx * vm.ptesize;
-      reg_t pte = pte_load(pte_paddr, gva, virt, trap_type, vm.ptesize);
+      std::optional<pte_retry_t> pending;
+retry:
+      const reg_t loaded = pte_load(pte_paddr, gva, virt, trap_type, vm.ptesize);
+      reg_t pte = resolve_pte(pending, pte_paddr, loaded);
       reg_t ppn = (pte & ~reg_t(PTE_ATTR)) >> PTE_PPN_SHIFT;
       bool pbmte = proc->get_state()->menvcfg->read() & MENVCFG_PBMTE;
       bool hade = proc->get_state()->menvcfg->read() & MENVCFG_ADUE;
@@ -652,9 +669,16 @@ std::tuple<reg_t, reg_t> mmu_t::s2xlate(mem_access_info_t access_info, reg_t gpa
 
         if ((pte & ad) != ad) {
           if (hade) {
-            // set accessed and possibly dirty bits
+            reg_t observed_pte;
+            if (pte_update_probe(pte_paddr, pte, pte | ad,
+                                 observed_pte, vm.ptesize) && observed_pte != pte) {
+              pending = pte_retry_t{pte_paddr, loaded, observed_pte};
+              goto retry;
+            }
+            if (!pte_compare_exchange(pte_paddr, pte, pte | ad,
+                                      gva, virt, trap_type, vm.ptesize))
+              goto retry;
             pte |= ad;
-            pte_store(pte_paddr, pte, gva, virt, trap_type, vm.ptesize);
           } else {
             // take exception if access or possibly dirty bit is not set.
             break;
@@ -750,9 +774,12 @@ reg_t mmu_t::walk(mem_access_info_t access_info)
     const int ptshift = i * vm.idxbits;
     const reg_t idx = (addr >> (PGSHIFT + ptshift)) & ((1 << vm.idxbits) - 1);
 
+    std::optional<pte_retry_t> pending;
     // check that physical address of PTE is legal
+retry:
     const auto [pte_paddr, _] = s2xlate(access_info, base + idx * vm.ptesize, LOAD, trap_type, true);
-    const reg_t pte = pte_load(pte_paddr, addr, virt, trap_type, vm.ptesize);
+    const reg_t loaded = pte_load(pte_paddr, addr, virt, trap_type, vm.ptesize);
+    const reg_t pte = resolve_pte(pending, pte_paddr, loaded);
     const reg_t ppn = (pte & ~reg_t(PTE_ATTR)) >> PTE_PPN_SHIFT;
     const bool pbmte = virt ? (proc->get_state()->henvcfg->read() & HENVCFG_PBMTE) : (proc->get_state()->menvcfg->read() & MENVCFG_PBMTE);
     const bool hade = virt ? (proc->get_state()->henvcfg->read() & HENVCFG_ADUE) : (proc->get_state()->menvcfg->read() & MENVCFG_ADUE);
@@ -807,9 +834,17 @@ reg_t mmu_t::walk(mem_access_info_t access_info)
         if (hade) {
           // Check for write permission to the first-stage PT in second-stage
           // PTE and set the D bit in the second-stage PTE if needed
-          s2xlate(access_info, base + idx * vm.ptesize, STORE, trap_type, true);
-          // set accessed and possibly dirty bits.
-          pte_store(pte_paddr, pte | ad, addr, virt, trap_type, vm.ptesize);
+          const auto [write_paddr, write_pte] = s2xlate(access_info, base + idx * vm.ptesize, STORE, trap_type, true);
+          reg_t observed_pte;
+          if (pte_update_probe(write_paddr, pte, pte | ad,
+                               observed_pte, vm.ptesize) && observed_pte != pte) {
+            if (write_paddr == pte_paddr)
+              pending = pte_retry_t{write_paddr, loaded, observed_pte};
+            goto retry;
+          }
+          if (!pte_compare_exchange(write_paddr, pte, pte | ad,
+                                    addr, virt, trap_type, vm.ptesize))
+            goto retry;
         } else {
           // take exception if access or possibly dirty bit is not set.
           break;
