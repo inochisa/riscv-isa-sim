@@ -190,6 +190,7 @@ static const extension_info_t extension_infos[] = {
   {"smpmpmt", 32 | 64, {EXT_SMPMPMT}},
   {"smrnmi", 32 | 64, {EXT_SMRNMI}},
   {"sscofpmf", 32 | 64, {EXT_SSCOFPMF}, {"s"}},
+  {"shdlt", 32 | 64, {EXT_SHDLT}},
   {"svadu", 32 | 64, {EXT_SVADU}, {"s"}},
   {"svade", 32 | 64, {EXT_SVADE}, {"s"}},
   {"svbare", 32 | 64, {}, {"s"}},
@@ -508,6 +509,12 @@ isa_parser_t::isa_parser_t(const char* str, const char *priv)
 
   if (extension_table['H'] && !supervisor)
     bad_isa_string(str, "'H' extension requires S mode");
+
+  if (extension_table[EXT_SHDLT] && !extension_table['H'])
+    bad_isa_string(str, "'Shdlt' extension requires 'H'");
+
+  if (extension_table[EXT_SHDLT] && !extension_table[EXT_SVADU])
+    bad_isa_string(str, "'Shdlt' extension requires 'Svadu'");
 
   max_isa = max_xlen == 32 ? reg_t(1) << 30 : reg_t(2) << 62;
   for (unsigned char ch = 'A'; ch <= 'Z'; ch++) {

@@ -675,10 +675,42 @@ retry:
               pending = pte_retry_t{pte_paddr, loaded, observed_pte};
               goto retry;
             }
+            bool increment_log_index = false;
+            if (proc->extension_enabled(EXT_SHDLT) &&
+                (proc->state.hdltctl->read() & 1) &&
+                type == STORE && !(pte & PTE_D)) {
+              const reg_t ctl = proc->state.hdltctl->read();
+              const reg_t size = (ctl >> 1) & 0xf;
+              const reg_t index = proc->state.hdltidx->read();
+              const unsigned entry_bytes = proc->get_const_xlen() / 8;
+              const unsigned entry_shift = proc->get_const_xlen() == 64 ? 3 : 2;
+              const reg_t capacity = reg_t(1) << (size + PGSHIFT - entry_shift);
+
+              if (index >= capacity)
+                throw trap_dirty_log_buffer_fault(gva, gpa >> 2, tinst);
+
+              const reg_t buffer_ppn = ctl >> 10;
+              const reg_t buffer_addr = (buffer_ppn << PGSHIFT) + index * entry_bytes;
+              const reg_t entry_mask = proc->get_const_xlen() == 64
+                ? ((reg_t(1) << 56) - 1)
+                : ((reg_t(1) << 32) - 1);
+              const reg_t entry = (gpa & ~reg_t(PGSIZE - 1)) & entry_mask;
+
+              if (entry_bytes == 8)
+                implicit_store<uint64_t>(buffer_addr, entry, gva, virt, trap_type);
+              else
+                implicit_store<uint32_t>(buffer_addr, entry, gva, virt, trap_type);
+
+              increment_log_index = true;
+            }
+
             if (!pte_compare_exchange(pte_paddr, pte, pte | ad,
                                       gva, virt, trap_type, vm.ptesize))
               goto retry;
+
             pte |= ad;
+            if (increment_log_index)
+              proc->state.hdltidx->hardware_increment();
           } else {
             // take exception if access or possibly dirty bit is not set.
             break;
