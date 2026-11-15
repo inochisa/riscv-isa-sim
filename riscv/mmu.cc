@@ -694,7 +694,9 @@ retry:
               const reg_t entry_mask = proc->get_const_xlen() == 64
                 ? ((reg_t(1) << 56) - 1)
                 : ((reg_t(1) << 32) - 1);
-              const reg_t entry = (gpa & ~reg_t(PGSIZE - 1)) & entry_mask;
+              const unsigned leaf_shift = PGSHIFT + i * vm.idxbits + napot_bits;
+              const reg_t entry = ((gpa & ~((reg_t(1) << leaf_shift) - 1)) & entry_mask)
+                | (reg_t(i) << 1) | ((pte & PTE_N) ? reg_t(1) << 7 : 0);
 
               if (entry_bytes == 8)
                 implicit_store<uint64_t>(buffer_addr, entry, gva, virt, trap_type);
